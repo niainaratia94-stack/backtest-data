@@ -1,1 +1,65 @@
-"/"
+name: Fetch backtest data
+
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Daty voalohany (YYYY-MM-DD)"
+        default: "2003-01-01"
+      to:
+        description: "Daty farany (foana = androany)"
+        default: ""
+      pairs:
+        description: "Paire (misaraka amin'ny faingo)"
+        default: "EURUSD,GBPUSD,XAUUSD"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      pairs: ${{ steps.p.outputs.pairs }}
+    steps:
+      - id: p
+        env:
+          PAIRS: ${{ inputs.pairs }}
+        run: echo "pairs=$(jq -R -c 'split(",") | map(gsub(" ";""))' <<< "$PAIRS")" >> "$GITHUB_OUTPUT"
+
+  fetch:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: ${{ fromJSON(needs.prepare.outputs.pairs) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save dukascopy-node
+      - name: Download and build
+        env:
+          PAIR: ${{ matrix.pair }}
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+        run: |
+          timeout 335m node scripts/fetch-data.mjs "$PAIR" "$FROM" "$TO" data || [ $? -eq 124 ]
+      - name: Commit data
+        if: always()
+        env:
+          PAIR: ${{ matrix.pair }}
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add data
+          git diff --cached --quiet && { echo "Tsy misy fanovana."; exit 0; }
+          git commit -m "data: $PAIR"
+          for i in 1 2 3 4 5 6; do
+            git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}" && exit 0
+            sleep $((RANDOM % 20 + 5))
+          done
+          exit 1
